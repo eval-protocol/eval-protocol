@@ -1,0 +1,84 @@
+---
+title: regllm
+icon: "scale-balanced"
+description: "Evaluate models on regulation Q&A with citations, using regllm's deterministic grader"
+---
+
+## Overview
+
+[regllm](https://github.com/esploro-group/regllm) is an open-source (MIT) command-line tool. It turns regulation text (for example eCFR, EUR-Lex or legislation.gov.uk) into question-and-answer records. Each record cites the provision it comes from and carries a hash of the source text, and train and eval records are kept apart.
+
+For Eval Protocol, regllm provides a small package, `regllm-eval-protocol`, with two functions:
+
+- **`records_to_rows`** is a `dataset_adapter` for `@evaluation_test`. It reads regllm records and keeps the `eval` split. Each row's `ground_truth` is the full record, citations and source hashes included, so every score can be traced back to the provisions it was graded against.
+- **`grade_row`** sets `evaluation_result` from regllm's grader (`regllm.graders.grade`), using the last assistant message. The score is from 0 to 1, and `citation`, `grounding` and `verdict` are reported as metrics. The grader is deterministic: no judge model and no network calls.
+
+Tested against the Eval Protocol Python SDK at commit `f77c3d5`.
+
+<Note>
+regllm is early-stage and is not on PyPI: you install it from the GitHub source. It does not train or host models. It is a community project, not endorsed by Fireworks or the Eval Protocol maintainers.
+</Note>
+
+## Installation
+
+From a checkout of the regllm repository:
+
+```bash
+git clone https://github.com/esploro-group/regllm
+cd regllm
+uv pip install eval-protocol -e . -e integrations/eval-protocol
+```
+
+Or install the package straight from GitHub:
+
+```bash
+uv pip install eval-protocol \
+    "git+https://github.com/esploro-group/regllm#subdirectory=integrations/eval-protocol"
+```
+
+## Run the evaluation
+
+Build records from the example regulations in the repository, then run the evaluation test against a model:
+
+```bash
+regllm build examples/corpus -o out
+REGLLM_RECORDS=out REGLLM_EP_MODEL=<litellm model id> \
+    pytest integrations/eval-protocol/eval_regllm.py
+```
+
+- `REGLLM_EP_MODEL` can be any model id that `SingleTurnRolloutProcessor` accepts. Calling a hosted model needs that provider's API key.
+- Set `REGLLM_EP_THRESHOLD=0.6` to make the test fail below that mean score.
+- The file is named `eval_regllm.py`, not `test_*.py`, so a normal `pytest` run does not call a model by accident. The test is also skipped unless `REGLLM_EP_MODEL` is set.
+
+The test in that file looks like this:
+
+```python eval_regllm.py
+from eval_protocol.models import EvaluationRow
+from eval_protocol.pytest import SingleTurnRolloutProcessor, evaluation_test
+from regllm_eval_protocol import grade_row, records_to_rows
+
+
+@evaluation_test(
+    input_dataset=["out/records.jsonl"],
+    dataset_adapter=records_to_rows,
+    completion_params=[{"model": "<litellm model id>", "temperature": 0.0, "max_tokens": 1024}],
+    rollout_processor=SingleTurnRolloutProcessor(),
+    mode="pointwise",
+)
+def test_regllm_eval(row: EvaluationRow) -> EvaluationRow:
+    return grade_row(row)
+```
+
+## Try it without a model
+
+From a checkout of the regllm repository, this runs the integration's scoring path with fake policies and checks every score against `regllm.graders.grade`. No account, credentials or GPU are needed. If Eval Protocol is installed in the same environment, it also runs through Eval Protocol's own types.
+
+```bash
+uv run --locked python -I -m pytest tests/test_environments_smoke.py -v -k eval_protocol
+```
+
+## Learn more
+
+- [regllm repository](https://github.com/esploro-group/regllm)
+- [regllm Eval Protocol integration README](https://github.com/esploro-group/regllm/blob/main/integrations/eval-protocol/README.md)
+- [regllm environments guide](https://github.com/esploro-group/regllm/blob/main/docs/environments.md#eval-protocol)
